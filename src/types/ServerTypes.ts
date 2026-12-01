@@ -1,4 +1,4 @@
-import { Card, CardsGameState, Player } from "./GameTypes";
+import { Card, Player } from "./GameTypes";
 
 type RoomStatus = "waiting" | "playing" | "finished";
 
@@ -101,7 +101,7 @@ interface ReconnectionData {
   player: Player;
   roomId: string;
   timeOutId: NodeJS.Timeout;
-  gameSate: CardsGameState;
+  gameRevision: number;
 }
 
 export {

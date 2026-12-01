@@ -36,6 +36,11 @@ class MultiplayerCardsGame implements CardsGameState {
   gameOverData: GameOverData;
   gameTo: number;
   playersToReconnect: Player[];
+  private stateRevision = 0;
+  private pendingPlays = new Map<
+    string,
+    { timer: NodeJS.Timeout; card: Card }
+  >();
 
   constructor(players: Player[], gameTo: number) {
     if (players.length < 2) {
@@ -58,8 +63,8 @@ class MultiplayerCardsGame implements CardsGameState {
     this.currentControl = players[0];
     this.deck = [];
     this.callbacks = {
-      onStateChange: () => { },
-      onRoundFinished: () => { },
+      onStateChange: () => {},
+      onRoundFinished: () => {},
     };
     this.gameOverData = {
       winner: this.players[0],
@@ -101,7 +106,17 @@ class MultiplayerCardsGame implements CardsGameState {
   // Update state and notify React component/websocket server
   updateState(newState: Partial<CardsGameState>): void {
     Object.assign(this, newState);
+    this.markStateChanged();
     this.callbacks.onStateChange(this.getState());
+  }
+
+  getStateRevision(): number {
+    return this.stateRevision;
+  }
+
+  markStateChanged(): number {
+    this.stateRevision += 1;
+    return this.stateRevision;
   }
 
   handleGameState(): void {
@@ -216,13 +231,34 @@ class MultiplayerCardsGame implements CardsGameState {
       };
     }
 
+    const selectedCard = this.players[playerIndex].hands[index];
+    if (
+      !Number.isInteger(index) ||
+      !selectedCard ||
+      selectedCard.suit !== card.suit ||
+      selectedCard.rank !== card.rank ||
+      selectedCard.value !== card.value
+    ) {
+      return {
+        error: "Invalid Move",
+        message: "That card is not in your hand.",
+      };
+    }
+
+    if (this.pendingPlays.has(playerId)) {
+      return {
+        error: "Error",
+        message: "Your previous play is still processing.",
+      };
+    }
+
     // Enforce following suit if necessary.
     if (this.currentLeadCard) {
       const requiredSuit = this.currentLeadCard.suit;
       const hasRequired = this.players[playerIndex].hands.some(
         (c) => c.suit === requiredSuit
       );
-      if (hasRequired && card.suit !== requiredSuit) {
+      if (hasRequired && selectedCard.suit !== requiredSuit) {
         // Optionally: trigger an alert that they must play the required suit.
         return {
           error: "Invalid Move",
@@ -242,11 +278,35 @@ class MultiplayerCardsGame implements CardsGameState {
     this.updateState({ players: updatedPlayers });
 
     // Delay slightly to simulate play action.
-    setTimeout(() => {
-      this.playCard(this.players[playerIndex], card);
+    const timer = setTimeout(() => {
+      this.pendingPlays.delete(playerId);
+      const currentPlayer = this.players.find(
+        (player) => player.id === playerId
+      );
+      if (currentPlayer) this.playCard(currentPlayer, selectedCard);
     }, 300);
+    this.pendingPlays.set(playerId, { timer, card: selectedCard });
 
     return { error: "", message: "" };
+  }
+
+  cancelPendingPlay(playerId: string): void {
+    const pending = this.pendingPlays.get(playerId);
+    if (!pending) return;
+
+    clearTimeout(pending.timer);
+    this.pendingPlays.delete(playerId);
+    const playerIndex = this.players.findIndex(
+      (player) => player.id === playerId
+    );
+    if (playerIndex === -1) return;
+
+    const updatedPlayers = [...this.players];
+    updatedPlayers[playerIndex] = {
+      ...updatedPlayers[playerIndex],
+      hands: [...updatedPlayers[playerIndex].hands, pending.card],
+    };
+    this.updateState({ players: updatedPlayers });
   }
 
   /**
@@ -396,6 +456,17 @@ class MultiplayerCardsGame implements CardsGameState {
       if (newRoundsPlayed >= 5) {
         this.handleGameOver(newControl, newAccumulatedPoints, pointsEarned);
       } else {
+        if (this.playersToReconnect.length > 0 && this.players.length < 4) {
+          const availableSlots = 4 - this.players.length;
+          const returningPlayers = this.playersToReconnect.splice(
+            0,
+            availableSlots
+          );
+          const existingIds = new Set(this.players.map((player) => player.id));
+          this.players = this.players.concat(
+            returningPlayers.filter((player) => !existingIds.has(player.id))
+          );
+        }
         // In the next round, currentControl must start.
         this.updateState({
           message: `${this.currentControl.name} will play first`,
