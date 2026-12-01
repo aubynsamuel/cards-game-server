@@ -1,6 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { firestore } from "../firebase";
 import { CardsGameState, GameRecord } from "../types/GameTypes";
+import { withFirestoreRetry } from "./firestoreRetry";
 
 export function createMultiplayerGameRecord(
   gameId: string,
@@ -38,19 +39,25 @@ export async function saveMultiplayerGameRecord(
       .filter((userId): userId is string => Boolean(userId))
   );
 
-  if (authenticatedUserIds.size === 0) return;
-
-  const batch = firestore.batch();
-  for (const userId of authenticatedUserIds) {
-    const ref = firestore.doc(`users/${userId}/game_records/${record.gameId}`);
-    batch.set(
-      ref,
-      { ...record, createdAt: FieldValue.serverTimestamp() },
-      { merge: true }
-    );
+  if (authenticatedUserIds.size === 0) {
+    throw new Error("Multiplayer game has no authenticated record recipients");
   }
 
-  await batch.commit();
+  await withFirestoreRetry(async () => {
+    const batch = firestore.batch();
+    for (const userId of authenticatedUserIds) {
+      const ref = firestore.doc(
+        `users/${userId}/game_records/${record.gameId}`
+      );
+      batch.set(
+        ref,
+        { ...record, createdAt: FieldValue.serverTimestamp() },
+        { merge: true }
+      );
+    }
+
+    await batch.commit();
+  });
 }
 
 export async function saveSinglePlayerGameRecord(
@@ -58,8 +65,10 @@ export async function saveSinglePlayerGameRecord(
   record: GameRecord
 ): Promise<void> {
   const ref = firestore.doc(`users/${userId}/game_records/${record.gameId}`);
-  await ref.set(
-    { ...record, createdAt: FieldValue.serverTimestamp() },
-    { merge: true }
+  await withFirestoreRetry(() =>
+    ref.set(
+      { ...record, createdAt: FieldValue.serverTimestamp() },
+      { merge: true }
+    )
   );
 }

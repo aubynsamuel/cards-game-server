@@ -19,86 +19,116 @@ export function startGame(
   socket: Socket,
   { roomId, gameTo }: StartGamePayload
 ) {
-  const room = state.rooms[roomId];
-  if (room && room.ownerId === socket.id && room.status === "waiting") {
-    if (room.players.length >= 2 && room.players.length <= 4) {
-      const allPlayersReady = room.players.every(
-        (player) =>
-          player.status === PlayerStatus.READY || player.id === room.ownerId
-      );
-
-      if (!allPlayersReady) {
-        socket.emit("start_error", {
-          message: "Cannot start game until all players are ready",
-        });
-        return;
-      }
-
-      room.status = "playing";
-
-      room.players.forEach((player) => {
-        updatePlayerStatus(
-          io,
-          socket,
-          roomId,
-          player.id,
-          PlayerStatus.IN_GAME,
-          true
-        );
-      });
-
-      const gamePlayers = room.players;
-      const game = new MultiplayerCardsGame(gamePlayers, gameTo);
-      const gameId = `game_${Date.now()}_${Math.random()
-        .toString(16)
-        .slice(2)}`;
-      let persistenceAttempted = false;
-
-      const callbacks: Callbacks = {
-        onStateChange: (newState: CardsGameState) => {
-          io.to(roomId).emit("game_state_update", newState);
-
-          const record = createMultiplayerGameRecord(gameId, newState);
-          if (!record || persistenceAttempted) return;
-
-          persistenceAttempted = true;
-          void saveMultiplayerGameRecord(record, newState)
-            .then(() => {
-              io.to(roomId).emit("game_record_saved", {
-                gameId,
-                saved: true,
-              });
-            })
-            .catch((error: unknown) => {
-              console.error("Failed to save multiplayer game record", error);
-              io.to(roomId).emit("game_record_saved", {
-                gameId,
-                saved: false,
-              });
-            });
-        },
-        onRoundFinished: () => {},
-      };
-
-      game.setCallbacks(callbacks);
-      state.gameInstances[roomId] = game;
-      game.startGame();
-      io.to(roomId).emit("game_started", { roomId, roomData: room, gameId });
-      state.broadcastLobbyUpdate(io);
-    } else {
-      socket.emit("start_error", {
-        message: `Incorrect number of players (${room.players.length}). Must be 2-4.`,
-      });
-    }
-  } else if (!room) {
+  const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
+  if (!room) {
     socket.emit("start_error", { message: "Room does not exist." });
-  } else if (room.ownerId !== socket.id) {
+    return;
+  }
+
+  if (
+    room.ownerId !== socket.id ||
+    state.socketRoomMap[socket.id] !== roomId ||
+    !room.players.some((player) => player.id === socket.id)
+  ) {
     socket.emit("start_error", {
-      message: "Only the room owner can start the game.",
+      message: "Only a room member who owns the room can start the game.",
     });
-  } else if (room.status !== "waiting") {
+    return;
+  }
+
+  if (room.status !== "waiting") {
     socket.emit("start_error", {
       message: "Game cannot be started (already playing or finished).",
+    });
+    return;
+  }
+
+  if (!Number.isInteger(gameTo) || gameTo <= 0 || gameTo > 1000) {
+    socket.emit("start_error", { message: "Invalid target score." });
+    return;
+  }
+
+  if (state.gameInstances[roomId]) {
+    socket.emit("start_error", {
+      message: "The previous match is still awaiting record persistence.",
+    });
+    return;
+  }
+
+  if (room.players.length >= 2 && room.players.length <= 4) {
+    const allPlayersReady = room.players.every(
+      (player) =>
+        player.status === PlayerStatus.READY || player.id === room.ownerId
+    );
+
+    if (!allPlayersReady) {
+      socket.emit("start_error", {
+        message: "Cannot start game until all players are ready",
+      });
+      return;
+    }
+
+    room.status = "playing";
+
+    room.players.forEach((player) => {
+      updatePlayerStatus(
+        io,
+        socket,
+        roomId,
+        player.id,
+        PlayerStatus.IN_GAME,
+        true
+      );
+    });
+
+    const gamePlayers = room.players;
+    const game = new MultiplayerCardsGame(gamePlayers, gameTo);
+    const gameId = `game_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    let persistenceAttempted = false;
+
+    const callbacks: Callbacks = {
+      onStateChange: (newState: CardsGameState) => {
+        io.to(roomId).emit("game_state_update", newState);
+
+        const record = createMultiplayerGameRecord(gameId, newState);
+        if (!record || persistenceAttempted) return;
+
+        persistenceAttempted = true;
+        const currentRoom = state.rooms[roomId];
+        if (currentRoom) {
+          currentRoom.status = "finished";
+          state.broadcastLobbyUpdate(io);
+        }
+
+        void saveMultiplayerGameRecord(record, newState)
+          .then(() => {
+            if (state.gameInstances[roomId] === game) {
+              delete state.gameInstances[roomId];
+            }
+            io.to(roomId).emit("game_record_saved", {
+              gameId,
+              saved: true,
+            });
+          })
+          .catch((error: unknown) => {
+            console.error("Failed to save multiplayer game record", error);
+            io.to(roomId).emit("game_record_saved", {
+              gameId,
+              saved: false,
+            });
+          });
+      },
+      onRoundFinished: () => {},
+    };
+
+    game.setCallbacks(callbacks);
+    state.gameInstances[roomId] = game;
+    game.startGame();
+    io.to(roomId).emit("game_started", { roomId, roomData: room, gameId });
+    state.broadcastLobbyUpdate(io);
+  } else {
+    socket.emit("start_error", {
+      message: `Incorrect number of players (${room.players.length}). Must be 2-4.`,
     });
   }
 }
@@ -193,20 +223,28 @@ export function gameEnded(
   socket: Socket,
   { roomId }: { roomId: string }
 ) {
-  const room = state.rooms[roomId];
-  if (room && room.status !== "waiting") {
-    room.status = "waiting";
-    state.broadcastLobbyUpdate(io);
+  const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
+  const isMember =
+    room &&
+    state.socketRoomMap[socket.id] === roomId &&
+    room.players.some((player) => player.id === socket.id);
 
-    room.players.forEach((player) => {
-      const newStatus =
-        player.id === room.ownerId
-          ? PlayerStatus.READY
-          : PlayerStatus.NOT_READY;
-
-      updatePlayerStatus(io, socket, roomId, player.id, newStatus, true);
+  if (!room || !isMember || room.status !== "finished") {
+    socket.emit("game_end_error", {
+      message: "Only a room member can end a completed match.",
     });
+    return;
   }
+
+  room.status = "waiting";
+  state.broadcastLobbyUpdate(io);
+
+  room.players.forEach((player) => {
+    const newStatus =
+      player.id === room.ownerId ? PlayerStatus.READY : PlayerStatus.NOT_READY;
+
+    updatePlayerStatus(io, socket, roomId, player.id, newStatus, true);
+  });
 }
 
 export function playCard(
@@ -214,7 +252,13 @@ export function playCard(
   socket: Socket,
   { roomId, card, cardIndex }: PlayCardPayload
 ) {
-  const game = state.gameInstances[roomId];
+  const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
+  const isMember =
+    room &&
+    room.status === "playing" &&
+    state.socketRoomMap[socket.id] === roomId &&
+    room.players.some((player) => player.id === socket.id);
+  const game = isMember ? state.gameInstances[roomId] : undefined;
   if (game) {
     const valid = game.playerPlayCard(socket.id, card, cardIndex);
     if (valid.error !== "" && valid.message !== "") {
@@ -224,7 +268,9 @@ export function playCard(
     socket.emit("play_error", {
       valid: {
         error: "Error",
-        message: "Game not found.",
+        message: isMember
+          ? "Game not found."
+          : "You are not in this game room.",
       },
     });
   }
