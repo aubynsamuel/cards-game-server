@@ -11,6 +11,17 @@ import {
 import { Player } from "../types/GameTypes";
 import { handleDisconnect } from "./connectionHandlers";
 
+const MAX_MESSAGE_LENGTH = 500;
+const MAX_ROOM_NAME_LENGTH = 40;
+const MAX_PLAYER_NAME_LENGTH = 24;
+
+function isRoomMember(socket: Socket, room: Room): boolean {
+  return (
+    state.socketRoomMap[socket.id] === room.id &&
+    room.players.some((player) => player.id === socket.id)
+  );
+}
+
 export function updatePlayerStatus(
   io: Server,
   socket: Socket,
@@ -60,6 +71,22 @@ export function createRoom(
   socket: Socket,
   { playerName, roomName }: CreateRoomPayload
 ) {
+  if (
+    typeof playerName !== "string" ||
+    playerName.trim().length === 0 ||
+    playerName.trim().length > MAX_PLAYER_NAME_LENGTH ||
+    (roomName !== undefined &&
+      (typeof roomName !== "string" ||
+        roomName.trim().length === 0 ||
+        roomName.trim().length > MAX_ROOM_NAME_LENGTH))
+  ) {
+    socket.emit("create_error", { message: "Invalid room or player name." });
+    return;
+  }
+
+  const safePlayerName = playerName.trim();
+  const safeRoomName = roomName?.trim();
+
   if (state.socketRoomMap[socket.id]) {
     socket.emit("create_error", { message: "You are already in a room." });
     return;
@@ -72,7 +99,7 @@ export function createRoom(
   const newPlayer: Player = {
     id: socket.id,
     userId: socket.data.userId,
-    name: playerName || `Player_${socket.id.substring(0, 4)}`,
+    name: safePlayerName || `Player_${socket.id.substring(0, 4)}`,
     hands: [],
     score: 0,
     status: PlayerStatus.READY, // Owner is automatically ready
@@ -80,7 +107,7 @@ export function createRoom(
 
   const newRoom: Room = {
     id: roomId,
-    name: roomName || `${playerName}'s Game`,
+    name: safeRoomName || `${safePlayerName}'s Game`,
     players: [newPlayer],
     maxPlayers: 4,
     status: "waiting",
@@ -101,11 +128,33 @@ export function sendMessage(
   socket: Socket,
   { roomId, message }: { roomId: string; message: Message }
 ) {
-  const room = state.rooms[roomId];
-  if (room) {
-    room.messages.push(message);
-    io.to(roomId).emit("message_received", { message });
+  const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
+  const player = room?.players.find((candidate) => candidate.id === socket.id);
+  if (!room || !player || !isRoomMember(socket, room)) {
+    socket.emit("message_error", { message: "You are not in this room." });
+    return;
   }
+
+  if (
+    !message ||
+    typeof message.text !== "string" ||
+    message.text.trim().length === 0 ||
+    message.text.length > MAX_MESSAGE_LENGTH
+  ) {
+    socket.emit("message_error", { message: "Invalid message." });
+    return;
+  }
+
+  const safeMessage: Message = {
+    text: message.text.trim(),
+    senderName: player.name,
+    senderId: player.id,
+    timestamp: new Date(),
+  };
+  room.messages.push(safeMessage);
+  if (room.messages.length > 100)
+    room.messages.splice(0, room.messages.length - 100);
+  io.to(roomId).emit("message_received", { message: safeMessage });
 }
 
 export function requestJoinRoom(
@@ -113,6 +162,16 @@ export function requestJoinRoom(
   socket: Socket,
   { roomId, playerName }: JoinRoomPayload
 ) {
+  if (
+    typeof roomId !== "string" ||
+    typeof playerName !== "string" ||
+    playerName.trim().length === 0 ||
+    playerName.trim().length > MAX_PLAYER_NAME_LENGTH
+  ) {
+    socket.emit("join_error", { message: "Invalid room or player name." });
+    return;
+  }
+
   if (state.socketRoomMap[socket.id]) {
     socket.emit("join_error", { message: "You are already in a room." });
     return;
@@ -136,7 +195,7 @@ export function requestJoinRoom(
   io.to(room.ownerId).emit("join_request", {
     requestId,
     userId: socket.id,
-    playerName: playerName || `Player_${socket.id.substring(0, 4)}`,
+    playerName: playerName.trim() || `Player_${socket.id.substring(0, 4)}`,
   });
 
   const timeoutId = setTimeout(() => {
@@ -152,7 +211,7 @@ export function requestJoinRoom(
 
   state.pendingJoinRequests[requestId] = {
     requestId,
-    playerName: playerName || `Player_${socket.id.substring(0, 4)}`,
+    playerName: playerName.trim() || `Player_${socket.id.substring(0, 4)}`,
     roomId,
     userId: socket.id,
     requesterSocketId: socket.id,
@@ -177,8 +236,14 @@ export function respondToJoinRequest(
 
   const room = state.rooms[request.roomId];
 
-  if (room && room.ownerId === socket.id) {
+  if (room && room.ownerId === socket.id && isRoomMember(socket, room)) {
     clearTimeout(request.timeoutId);
+
+    if (typeof accepted !== "boolean") {
+      socket.emit("response_error", { message: "Invalid join response." });
+      delete state.pendingJoinRequests[requestId];
+      return;
+    }
 
     const userSocket = io.sockets.sockets.get(request.requesterSocketId);
     if (!userSocket) {
@@ -190,6 +255,25 @@ export function respondToJoinRequest(
     }
 
     if (accepted) {
+      const joinFailure =
+        room.status !== "waiting"
+          ? "Room is no longer accepting players"
+          : room.players.length >= room.maxPlayers
+          ? "Room is full"
+          : state.socketRoomMap[request.requesterSocketId]
+          ? "Player is already in a room"
+          : undefined;
+
+      if (joinFailure) {
+        userSocket.emit("join_request_response", {
+          accepted: false,
+          requestId,
+          message: joinFailure,
+        });
+        delete state.pendingJoinRequests[requestId];
+        return;
+      }
+
       const joiningPlayer: Player = {
         id: request.requesterSocketId,
         userId: request.authenticatedUserId,
@@ -248,7 +332,18 @@ export function kickPlayer(
   const roomId = state.socketRoomMap[socket.id];
   const room = state.rooms[roomId];
 
-  if (!playerToKickSocket || !room || room.ownerId !== socket.id) return;
+  if (
+    !playerToKickSocket ||
+    !room ||
+    room.ownerId !== socket.id ||
+    !isRoomMember(socket, room) ||
+    state.socketRoomMap[playerToKickId] !== roomId ||
+    !room.players.some((player) => player.id === playerToKickId) ||
+    playerToKickId === socket.id
+  ) {
+    socket.emit("kick_error", { message: "You cannot kick that player." });
+    return;
+  }
 
   handleDisconnect(io, playerToKickSocket, true);
   io.to(playerToKickId).emit("player_kicked", {
@@ -277,6 +372,18 @@ export function updatePlayerStatusHandler(
     socket.emit("status_error", { message: "Not in the specified room." });
     return;
   }
+  const room = state.rooms[roomId];
+  if (
+    !room ||
+    !isRoomMember(socket, room) ||
+    room.status !== "waiting" ||
+    (status !== PlayerStatus.READY && status !== PlayerStatus.NOT_READY)
+  ) {
+    socket.emit("status_error", {
+      message: "Status can only be changed to ready or not ready in the lobby.",
+    });
+    return;
+  }
   updatePlayerStatus(io, socket, roomId, socket.id, status);
 }
 
@@ -285,6 +392,8 @@ export function getRoom(
   socket: Socket,
   { roomId }: { roomId: string }
 ) {
-  const room = state.rooms[roomId];
-  socket.emit("get_room_response", { room });
+  const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
+  socket.emit("get_room_response", {
+    room: room && isRoomMember(socket, room) ? room : null,
+  });
 }
