@@ -1,0 +1,25 @@
+name: Deploy CardMasters Server to OCI
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USERNAME }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            set -e
+            cd ~/cardmasters_server
+            git pull origin main
+            npm ci
+            npm run build
+            pm2 restart cardmasters-server || pm2 start npm --name "cardmasters-server" -- start
+            pm2 save
