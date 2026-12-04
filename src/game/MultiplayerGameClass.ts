@@ -41,7 +41,6 @@ class MultiplayerCardsGame implements CardsGameState {
     string,
     { timer: NodeJS.Timeout; card: Card }
   >();
-  private playersWhoPlayedThisRound = new Set<string>();
 
   constructor(players: Player[], gameTo: number) {
     if (players.length < 2) {
@@ -142,7 +141,6 @@ class MultiplayerCardsGame implements CardsGameState {
   }
 
   startGame(): void {
-    this.playersWhoPlayedThisRound.clear();
     const needsShuffle =
       !this.deck || this.deck.length < this.players.length * 5;
 
@@ -225,10 +223,7 @@ class MultiplayerCardsGame implements CardsGameState {
     }
 
     // If this player has already played this round, disallow double play.
-    if (
-      this.playersWhoPlayedThisRound.has(playerId) ||
-      this.currentPlays.some((play) => play.player.id === playerId)
-    ) {
+    if (this.currentPlays.some((play) => play.player.id === playerId)) {
       // Optionally: trigger an alert that they've already played.
       return {
         error: "Error",
@@ -272,11 +267,6 @@ class MultiplayerCardsGame implements CardsGameState {
       }
     }
 
-    // Reserve the turn before broadcasting state or scheduling the play. This
-    // closes the window where a re-entrant/rapid duplicate can pass both the
-    // completed-play and pending-play checks.
-    this.playersWhoPlayedThisRound.add(playerId);
-
     // Remove the card from the player's hand.
     const updatedPlayers = [...this.players];
     const newHand = [...updatedPlayers[playerIndex].hands];
@@ -306,7 +296,6 @@ class MultiplayerCardsGame implements CardsGameState {
 
     clearTimeout(pending.timer);
     this.pendingPlays.delete(playerId);
-    this.playersWhoPlayedThisRound.delete(playerId);
     const playerIndex = this.players.findIndex(
       (player) => player.id === playerId
     );
@@ -365,7 +354,6 @@ class MultiplayerCardsGame implements CardsGameState {
   }
 
   resetRound(): void {
-    this.playersWhoPlayedThisRound.clear();
     this.updateState({
       currentLeadCard: null,
       currentPlays: [],
@@ -555,7 +543,6 @@ class MultiplayerCardsGame implements CardsGameState {
     this.currentPlays = [];
     this.currentLeadCard = null;
     this.currentCard = null;
-    this.playersWhoPlayedThisRound.clear();
     this.cardsPlayed = 0;
     this.gameOver = false;
     this.gameHistory = [];
