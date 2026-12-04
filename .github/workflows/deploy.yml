@@ -3,7 +3,7 @@ name: Deploy CardMasters Server to OCI
 on:
   push:
     branches:
-      - main
+      - master
 
 jobs:
   deploy:
@@ -18,7 +18,7 @@ jobs:
           script: |
             set -e
             cd ~/cardmasters_server
-            git pull origin main
+            git pull origin master
             npm ci
             npm run build
             pm2 restart cardmasters-server || pm2 start npm --name "cardmasters-server" -- start
