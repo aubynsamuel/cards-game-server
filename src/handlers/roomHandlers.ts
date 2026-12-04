@@ -126,7 +126,7 @@ export function createRoom(
 export function sendMessage(
   io: Server,
   socket: Socket,
-  { roomId, message }: { roomId: string; message: Message }
+  { roomId, message }: { roomId: string; message: Pick<Message, "text"> }
 ) {
   const room = typeof roomId === "string" ? state.rooms[roomId] : undefined;
   const player = room?.players.find((candidate) => candidate.id === socket.id);
@@ -149,7 +149,7 @@ export function sendMessage(
     text: message.text.trim(),
     senderName: player.name,
     senderId: player.id,
-    timestamp: new Date(),
+    timestamp: new Date().toISOString(),
   };
   room.messages.push(safeMessage);
   if (room.messages.length > 100)

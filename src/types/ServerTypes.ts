@@ -16,7 +16,7 @@ interface Message {
   text: string;
   senderName: string;
   senderId: string;
-  timestamp: Date;
+  timestamp: string;
 }
 
 interface LobbyRoom {

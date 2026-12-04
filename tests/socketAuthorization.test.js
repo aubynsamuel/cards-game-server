@@ -113,7 +113,8 @@ test("send_message requires room membership and uses server-owned sender data", 
   assert.equal(room.messages[0].senderId, owner.id);
   assert.equal(room.messages[0].senderName, owner.name);
   assert.equal(room.messages[0].text, "hello");
-  assert.ok(room.messages[0].timestamp instanceof Date);
+  assert.equal(typeof room.messages[0].timestamp, "string");
+  assert.equal(Number.isNaN(Date.parse(room.messages[0].timestamp)), false);
 });
 
 test("get_room does not expose a room to a non-member", (t) => {

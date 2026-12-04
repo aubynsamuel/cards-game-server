@@ -63,7 +63,7 @@ export function setupSocket(io: Server) {
 
     socket.on(
       "send_message",
-      (payload: { roomId: string; message: Message }) => {
+      (payload: { roomId: string; message: Pick<Message, "text"> }) => {
         roomHandlers.sendMessage(io, socket, payload);
       }
     );
