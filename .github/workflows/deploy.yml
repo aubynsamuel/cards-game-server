@@ -17,7 +17,7 @@ jobs:
           key: ${{ secrets.OCI_SSH_KEY }}
           script: |
             set -e
-            cd ~/cardmasters_server
+            cd ~/cards-game-server
             git pull origin master
             npm ci
             npm run build
